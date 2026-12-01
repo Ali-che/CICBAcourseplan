@@ -65,14 +65,15 @@ try {
   const shot = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 1024, height: 1500, scale: 1 } });
   if (shot.result && shot.result.data) { await writeFile(join(OUT, `reg-${SEM}.png`), Buffer.from(shot.result.data, 'base64')); console.log(`  截图:${join(OUT, `reg-${SEM}.png`)}`); }
   // 老师「注册打卡」:依授课老师表要有注册时间(版块 3 在周五以外),地点 51305;版块 1、2 的老师不重复列
-  const clk = JSON.parse(await evaluate(`JSON.stringify((function(){const sol=${SOLX};const D=_ttEntityData(sol,'teacher');const o={};Object.keys(D.grp).forEach(function(t){const r=D.grp[t].raw,ks=Object.keys(r).filter(function(k){return r[k].some(function(x){return x.p._regClk;});});if(ks.length)o[t]=ks.map(function(k){const x=r[k].filter(function(y){return y.p._regClk;})[0];return k+'@'+x.p.room+'|'+x.p.count+'人';});});return {o:o,html:_ttEntityCards(sol,'teacher').indexOf('注册打卡')>=0,fri:(function(){const e=D.grp['Aj. Xu, Yan'];return !!(e&&e.raw['下|周五|am']&&e.raw['下|周五|pm']);})()};})())`));
+  const clk = JSON.parse(await evaluate(`JSON.stringify((function(){const sol=${SOLX};const D=_ttEntityData(sol,'teacher');const o={};Object.keys(D.grp).forEach(function(t){const r=D.grp[t].raw,ks=Object.keys(r).filter(function(k){return r[k].some(function(x){return x.p._regClk;});});if(ks.length)o[t]=ks.map(function(k){const x=r[k].filter(function(y){return y.p._regClk;})[0];return k+'@'+x.p.room+'|'+x.p.count+'人';});});const caps=(sol.placements||[]).filter(function(p){return p.isCap&&p.tc;}),t3=[],tx=[];caps.forEach(function(p){const a=_ttRegGrp(p)==='b3'?t3:tx;if(a.indexOf(p.tc)<0)a.push(p.tc);});
+    return {o:o,t3:t3,tx:tx.filter(function(t){return t3.indexOf(t)<0;}),html:_ttEntityCards(sol,'teacher').indexOf('注册打卡')>=0,fri:t3.length>0&&t3.every(function(t){const e=D.grp[t];return !!(e&&e.raw['下|周五|am']&&e.raw['下|周五|pm']);})};})())`));
   console.log('  注册打卡:' + JSON.stringify(clk.o));
   if (info.plan.b3 !== '周五整天') {
-    const t3 = clk.o['Aj. Xu, Yan'] || [];
-    ok(t3.length === 2 && t3.every(x => /@\d+\|/.test(x)), '版块 3 老师(Aj. Xu)有两格注册打卡(有教室)');
+    console.log('  版块 3 老师:' + clk.t3.join('、') + '　其余 Capstone 老师:' + clk.tx.join('、'));
+    ok(clk.t3.length > 0 && clk.t3.every(t => (clk.o[t] || []).length === 2 && clk.o[t].every(x => /@\d+\|/.test(x))), '版块 3 老师(' + clk.t3.join('、') + ')有两格注册打卡(有教室)');
     ok(clk.fri, '版块 3 老师同时保留周五整天(实际带班)');
   }
-  ok(!clk.o['Aj. Liu, Feng-Lin'] && !clk.o['Aj. Lu, Peng'], '版块 1、2 的老师(注册时间＝周五)不重复列注册打卡');
+  ok(clk.tx.every(t => !clk.o[t]), '版块 1、2 的老师(注册时间＝周五)不重复列注册打卡');
   ok(clk.html, '依授课老师画面出现「注册打卡」');
   // 上课日期:Capstone 一律按注册打卡的时间列,每次 3 小时、15 次＝45 小时
   const dr = JSON.parse(await evaluate(`JSON.stringify((function(){const sol=${SOLX};const rows=_ttCourseDateRows(sol);if(!rows)return null;return rows.filter(function(r){return r.cap;}).map(function(r){return {n:r.name,tc:r.tc,legs:r.legs.map(function(l){return l.wd+l.slot+'@'+l.room+(l.reg?'*':'')+' '+l.dates.length+'天';}),total:r.total,hrs:r.hrs};});})())`));
@@ -123,6 +124,82 @@ try {
     ok(rr.datesRoom, '「上课日期」里版块 3 的注册打卡教室跟着换');
     ok(rr.ok405 === 0 && rr.back === rr.auto, '换成 51405 没有警告；选回「自动挑」又回到 '+rr.auto);
     ok(rr.saved, '存档内容里带着注册打卡教室（rr）');
+  }
+  // 注册打卡可拖(2026-12-01):版块 3 的虚线框拖到周一～周四别的时段／别间教室＝手动指定,跟着存档走;可还原、可改回自动挑
+  if (info.plan.b3 !== '周五整天') {
+    const dg = JSON.parse(await evaluate(`(async function(){
+      const out={};const S=function(){return _ttCache.sol;};const B3=function(){return _ttRegPlanA(S()).b3.map(function(x){return x[0]+x[1];}).join('+');};
+      _ttEnsureSol();ttRegSlotsAuto();ttRegSetRoom('');
+      const P0=_ttRegPlanA(S());out.auto=B3();out.manual0=P0.manual;const a=P0.b3.map(function(x){return x.slice();});const room0=_ttRegRoom(S());out.room0=room0;
+      const half=(_ttRegClockIns(S())[0]||{p:{}}).p.half;out.half=half;
+      const free=[];['周一','周二','周三','周四'].forEach(function(d){['am','pm'].forEach(function(s){if(!a.some(function(x){return x[0]===d&&x[1]===s;}))free.push([d,s]);});});
+      const T=free[0];out.target=T[0]+T[1];
+      const d0=document.createElement('div');d0.innerHTML=_ttGridHtml(half==='up'?'up':'dn',S());out.dragChips=d0.querySelectorAll('.tt-regclk[draggable="true"]').length;
+      // 挡下来的三种:周五、另一格所在的时段、另一半学期
+      _ttRegMove(a[0],room0,'周五','am',half);out.rejFri=B3()===out.auto;
+      _ttRegMove(a[0],room0,a[1][0],a[1][1],half);out.rejSame=B3()===out.auto;
+      if(half==='dn'||half==='up'){_ttRegMove(a[0],room0,T[0],T[1],half==='dn'?'up':'dn');out.rejHalf=B3()===out.auto;}else out.rejHalf=true;
+      out.stillAuto=!_ttRegPlanA(S()).manual;
+      // 真的移动:第一格拖到 T(同教室)
+      _ttRegMove(a[0],room0,T[0],T[1],half);
+      const P1=_ttRegPlanA(S());out.after=B3();out.manual1=P1.manual;out.hasT=P1.b3.some(function(x){return x[0]===T[0]&&x[1]===T[1];});out.keepOther=P1.b3.some(function(x){return x[0]===a[1][0]&&x[1]===a[1][1];});
+      const d1=document.createElement('div');d1.innerHTML=_ttGridHtml(half==='up'?'up':'dn',S());
+      out.gridChips=d1.querySelectorAll('.tt-regclk').length;
+      const D=_ttEntityData(S(),'teacher');out.tchKeys=[];Object.keys(D.grp).forEach(function(t){const r=D.grp[t].raw;Object.keys(r).forEach(function(k){if(r[k].some(function(x){return x.p._regClk;}))out.tchKeys.push(k);});});
+      const dr=(_ttCourseDateRows(S())||[]).filter(function(r){return r.cap&&r.legs.some(function(l){return l.reg;});});
+      out.dates=dr.length?dr.every(function(r){return r.legs.some(function(l){return l.wd===T[0]&&l.slot===(T[1]==='am'?'上午':'下午');});}):null;
+      const rh=_ttRegHtml(S());out.barManual=rh.indexOf('手动指定')>=0&&rh.indexOf('改回自动挑')>=0;
+      out.dirty=!!_ttCache.dirty;
+      // 换教室(拖到别间教室的列)
+      const other=_ttRoomsByNo(S().rooms).map(function(r){return String(r.code);}).filter(function(c){return c!==String(room0);})[0];
+      _ttRegMove(T,other,T[0],T[1],half);out.roomMoved=_ttRegRoom(S())===other;out.roomKeepTime=B3()===out.after;
+      // 还原两步:教室回来、时间回来
+      ttUndo();out.undoRoom=_ttRegRoom(S())===room0&&B3()===out.after;
+      ttUndo();out.undoTime=B3()===out.auto&&!_ttRegPlanA(S()).manual;
+      ttRedo();out.redo=B3()===out.after;
+      // 「一键排」之后的新课表身上没有这两个栏位:画面与存档都要沿用手动的值
+      ttRegSetRoom(other);const bare=Object.assign({},S());delete bare.regSlots;delete bare.regRoom;_ttCache.sol=bare;
+      out.bareKeeps=B3()===out.after&&_ttRegRoom(S())===other;
+      let body=null;const g=window.gasPost;window.gasPost=async function(x,y){body=y||x;return {success:true,version:99};};
+      const cf=window.confirm;window.confirm=function(){return true;};
+      try{window._ttVerCheck=async function(){return undefined;};await ttSave();}catch(e){out.saveErr=String(e.message);}
+      window.gasPost=g;window.confirm=cf;
+      const js=JSON.stringify(body||{});out.savedRs=/"rs":\\[\\[/.test(js);out.savedRr=js.indexOf('"rr":"'+other+'"')>=0;
+      // 从存档读回来
+      const pl=(body&&(body.placements||(body.data&&body.data.placements)))||(_ttCache.tt&&_ttCache.tt.placements)||[];
+      const back=_ttSolutionFromSaved(_ttCache.sem,{placements:JSON.parse(JSON.stringify(pl))});
+      out.reload=_ttRegPlanA(back).b3.map(function(x){return x[0]+x[1];}).join('+')===out.after&&_ttRegPlanA(back).manual&&back.regRoom===other;
+      // 改回自动挑
+      ttRegSlotsAuto();ttRegSetRoom('');out.backAuto=B3()===out.auto&&!_ttRegPlanA(S()).manual&&_ttRegRoom(S())===room0;
+      return JSON.stringify(out);})()`));
+    console.log('  拖动:' + JSON.stringify(dg));
+    ok(dg.manual0 === false && dg.dragChips === 2, '注册打卡预设是自动挑；依教室号的 2 个虚线框可以拖');
+    ok(dg.rejFri && dg.rejSame && dg.rejHalf && dg.stillAuto, '拖到周五、拖到另一格所在的时段、拖到另一半学期：都不改');
+    ok(dg.manual1 && dg.hasT && dg.keepOther && dg.gridChips === 2 && dg.dirty, `拖到 ${dg.target}：那一格换过去、另一格不动、仍是 2 格、标成未存档`);
+    ok(dg.tchKeys.length === 2 && dg.tchKeys.some(k => k.indexOf(dg.target.slice(0, 2) + '|' + dg.target.slice(2)) >= 0), '依授课老师的注册打卡格跟着换');
+    ok(dg.dates !== false, '「上课日期」里版块 3 的 Capstone 跟着换时间' + (dg.dates === null ? '（这学期没设日期，略过）' : ''));
+    ok(dg.barManual, '「注册用」画面写明「手动指定」并有「改回自动挑」');
+    ok(dg.roomMoved && dg.roomKeepTime, '拖到别间教室：注册打卡教室跟着换、时间不变');
+    ok(dg.undoRoom && dg.undoTime && dg.redo, '还原两步：先回原教室、再回自动挑的时间；重做又回到手动时间');
+    ok(dg.bareKeeps && dg.savedRs && dg.savedRr && !dg.saveErr, '重新排出来的课表沿用手动的时间与教室；存档内容带着两者（rs、rr）');
+    ok(dg.reload, '从存档读回来：时间、教室都是手动指定的那组');
+    ok(dg.backAuto, '「改回自动挑」后回到 ' + dg.auto + '、教室回到 ' + dg.room0);
+    // 真的用拖放事件拖一次(画面上的虚线框 → 画面上的格子)
+    const dnd = JSON.parse(await evaluate(`(async function(){
+      const out={};_ttCache.view='room';await Promise.resolve(renderTtPanel());await new Promise(function(r){setTimeout(r,400);});
+      const chip=document.querySelector('#tt-body .tt-regclk[draggable="true"]');out.chip=!!chip;if(!chip)return JSON.stringify(out);
+      const before=_ttRegPlanA(_ttCache.sol).b3.map(function(x){return x[0]+x[1];}).join('+');
+      const tr=chip.closest('tr'),tbl=chip.closest('table'),td0=chip.closest('td');
+      const tds=[...tr.querySelectorAll('td.tt-cell')].filter(function(td){const od=td.getAttribute('ondrop')||'';return td!==td0&&!td.querySelector('.tt-chip')&&/周[一二三四]/.test(od);});
+      out.cands=tds.length;const td=tds[0];if(!td)return JSON.stringify(out);out.to=(td.getAttribute('ondrop').match(/'(周.)','(am|pm)'/)||[]).slice(1).join('');
+      const dt=new DataTransfer();chip.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:dt}));
+      td.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));td.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));
+      document.dispatchEvent(new DragEvent('dragend',{bubbles:true}));await new Promise(function(r){setTimeout(r,500);});
+      const after=_ttRegPlanA(_ttCache.sol).b3.map(function(x){return x[0]+x[1];}).join('+');out.before=before;out.after=after;out.moved=after!==before&&after.indexOf(out.to)>=0;
+      out.onScreen=[...document.querySelectorAll('#tt-body .tt-regclk')].length;
+      ttRegSlotsAuto();ttRegSetRoom('');return JSON.stringify(out);})()`));
+    console.log('  拖放事件:' + JSON.stringify(dnd));
+    ok(dnd.chip && dnd.moved && dnd.onScreen === 2, `画面上用拖放事件把虚线框拖到 ${dnd.to}：真的换过去，画面仍是 2 格`);
   }
   if (errors.length) { fail++; console.log('❌ JS 报错: ' + errors.slice(0, 3).join(' | ')); }
 } catch (e) { if (!/no sol/.test(e.message)) { fail++; console.log('❌ 测试本身: ' + e.message); } }

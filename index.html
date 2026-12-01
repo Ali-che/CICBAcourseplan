@@ -6078,6 +6078,7 @@ function _ttSolutionFromSaved(sem,tt){
   const sol={sem:sem,rooms:_ttRoomsSorted(),placements:pls,unplaced:[],manualNotes:pls.filter(p=>p.nt),interns:_ttInternList(sem),warns:_ttWarns(pls,whole),whole:whole,fromSaved:true};
   {const cp=((tt&&tt.placements)||[]).filter(function(x){return x.rd;})[0]||{};sol.regDay=cp.rd||'';sol.regHard=!!cp.rh;sol.regEx=cp.re||[];sol.regWhy=cp.rw||'';}
   {const cr=((tt&&tt.placements)||[]).filter(function(x){return x.rr;})[0]||{};sol.regRoom=cr.rr||'';}
+  {const cs=((tt&&tt.placements)||[]).filter(function(x){return x.rs;})[0]||{};sol.regSlots=_ttRegSlotsNorm(cs.rs);}
   sol.unplaced=_ttNotOnSaved(sem,sol);
   _ttSavedHints(sol);
   return sol;
@@ -6273,6 +6274,7 @@ function _ttRestore(str){
   const o=JSON.parse(str),sol=o.sol;
   if(sol){const by={};(sol.placements||[]).concat(sol.unplaced||[]).forEach(function(c){by[String(c.id)]=c;});sol.manualNotes=(sol.manualNotes||[]).map(function(id){return by[String(id)];}).filter(Boolean);}
   _ttCache.sol=sol;_ttCache.dirty=!!o.dirty;
+  if(sol){if(typeof sol.regRoom==='string')_ttCache.regRoom=sol.regRoom;if(Array.isArray(sol.regSlots))_ttCache.regSlots=sol.regSlots.slice();}   /* 注册打卡教室／时间也跟着还原(显示时会回头读 _ttCache) */
 }
 function _ttUndoPush(){   // 在每个会改课表的动作「开头」调用
   if(!_ttCanEdit())return;const cur=_ttSnap();
@@ -6319,6 +6321,7 @@ function _ttDrop(ev,room,day,slot,half){
   if(ev&&ev.preventDefault)ev.preventDefault();if(!_ttCanEdit())return;
   let id=_ttDragId;if(!id){try{id=ev.dataTransfer.getData('text/plain');}catch(e){}}
   const src=_ttDragSrc;_ttDragId=null;_ttDragSrc=null;if(!id)return;
+  if(String(id)==='regclk'){_ttRegMove(src,room,day,slot,half);return;}   /* 注册打卡虚线框:改注册时间／教室,不动排课 */
   _ttUndoPush();_ttEnsureSol();
   const exist=_ttCache.sol.placements.find(function(x){return String(x.id)===String(id);});
   if(src&&exist)_ttMoveCell(String(id),src,room,day,slot,half);   // 拖网格里已排的「那一节」→ 只动它(含 Capstone)
@@ -6346,6 +6349,7 @@ function _ttDropEntity(ev,day,slot,htag){
   if(ev&&ev.preventDefault)ev.preventDefault();if(!_ttCanEdit())return;
   let id=_ttDragId;if(!id){try{id=ev.dataTransfer.getData('text/plain');}catch(e){}}
   const src=_ttDragSrc;_ttDragId=null;_ttDragSrc=null;if(!id)return;
+  if(String(id)==='regclk'){_ttRegMove(src,null,day,slot,(htag==='下')?'dn':'up');return;}   /* 注册打卡虚线框:只改注册时间(教室不动) */
   _ttUndoPush();_ttEnsureSol();
   const half=(htag==='下')?'dn':'up',exist=_ttCache.sol.placements.find(function(x){return String(x.id)===String(id);});
   if(src&&exist)_ttMoveCellAuto(String(id),src,day,slot,half);   // 只动被拖的那一节(自动挑教室,含 Capstone)
@@ -6507,7 +6511,8 @@ function _ttRegPlanA(sol){
     if(!best||lt(key,best.key))best={key:key,s:[SL[i],SL[j]]};
   }
   const fri=[['周五','am'],['周五','pm']];
-  const plan={b1:fri,b2:fri,b3:best?best.s:[]};
+  const man=_ttRegSlots(sol);   /* 手动指定的版块 3 时间(拖虚线框);没有就用自动挑的 */
+  const plan={b1:fri,b2:fri,b3:man.length?man:(best?best.s:[])};plan.manual=man.length>0;plan.auto=best?best.s:[];
   const slotTxt=function(x){return x[0]+(x[1]==='am'?'上午':'下午');};
   plan.txt=function(g){return plan[g].map(slotTxt).join('＋').replace(/(周五)上午＋周五下午/,'$1整天');};
   plan.days={};['b1','b2','b3'].forEach(function(g){plan[g].forEach(function(x){plan.days[x[0]]=1;});});
@@ -6522,6 +6527,46 @@ function _ttRegPlanA(sol){
 /* 注册打卡教室不写死(2026-11-25,Aj. Tsai):手动选的(sol.regRoom／_ttCache.regRoom,存在 Capstone 课的 rr,跟着存档走)优先;没选就自动挑——
    容量够、注册打卡的时段没被别的课占着的教室里,取容量最小的(并列照教室号);都被占就取容量够的最小一间(会警告) */
 function _ttRegRoom(sol){return (sol&&sol.regRoom)||_ttCache.regRoom||_ttRegAutoRoom(sol);}
+/* 注册打卡时间可手动指定(2026-12-01,Aj. Tsai):版块 3 的两个半天预设自动挑(_ttRegPlanA);在「依教室号」「依授课老师」把虚线框拖到别格＝手动指定。
+   sol.regSlots=[[周几,am|pm],[周几,am|pm]](存在 Capstone 课的 rs,跟着存档走);空阵列＝自动挑。只能放周一～周四的上午／下午(周五是实际上课、也是版块 1 的注册时间)。
+   拖到别间教室＝换注册打卡教室(regRoom,两格同一间)。sol 自己有 regSlots(含空阵列)就照它;刚一键排出来的 sol 没有 → 沿用 _ttCache.regSlots。 */
+const TT_REG_DAYS=['周一','周二','周三','周四'];
+function _ttRegSlotsNorm(a){
+  if(!Array.isArray(a)||a.length!==2)return [];
+  const o=a.map(function(x){return [String((x&&x[0])||''),String((x&&x[1])||'')];});
+  if(!o.every(function(x){return TT_REG_DAYS.indexOf(x[0])>=0&&(x[1]==='am'||x[1]==='pm');})||(o[0][0]===o[1][0]&&o[0][1]===o[1][1]))return [];
+  return o.sort(function(x,y){return (TT_REG_DAYS.indexOf(x[0])-TT_REG_DAYS.indexOf(y[0]))||(x[1]===y[1]?0:(x[1]==='am'?-1:1));});
+}
+function _ttRegSlots(sol){return _ttRegSlotsNorm((sol&&Array.isArray(sol.regSlots))?sol.regSlots:_ttCache.regSlots);}
+function _ttRegPin(sol){if(!sol)return;if(!Array.isArray(sol.regSlots))sol.regSlots=_ttRegSlots(sol);if(typeof sol.regRoom!=='string')sol.regRoom=_ttCache.regRoom||'';}   /* 还原要认得:改之前先把目前的值写进 sol(快照只记 sol) */
+function _ttRegSlotTxt(x){return x[0]+(x[1]==='am'?'上午':'下午');}
+function _ttRegDragStart(ev,d,s){if(!_ttCanEdit()||_ttCache.preview){if(ev&&ev.preventDefault)ev.preventDefault();return;}_ttDragId='regclk';_ttDragSrc=[d,s];_ttDragging=true;try{ev.dataTransfer.setData('text/plain','regclk');ev.dataTransfer.effectAllowed='move';}catch(e){}}
+function _ttRegMove(src,room,day,slot,half){   /* room=null:依授课老师(只改时间,教室不动) */
+  if(!_ttCanEdit()||_ttCache.preview||!src)return;
+  const say=function(m,k){if(typeof showToast==='function')showToast(m,{kind:k||'warn',duration:k==='success'?4500:7000});};
+  _ttEnsureSol();const sol=_ttCache.sol;if(!sol)return;
+  const cur=(_ttRegPlanA(sol).b3||[]).map(function(x){return [x[0],x[1]];}),i=cur.findIndex(function(x){return x[0]===src[0]&&x[1]===src[1];});
+  if(cur.length!==2||i<0)return;
+  const b3=_ttRegClockIns(sol).filter(function(x){return x.p._regG==='b3';})[0],hp=b3?b3.p.half:'';
+  if(hp&&hp!=='both'&&half&&half!==hp){say('注册打卡在'+(hp==='dn'?'下半':'上半')+'学期，请拖到'+(hp==='dn'?'下半':'上半')+'学期的格子');return;}
+  if(slot==='ev')slot='pm';
+  if(TT_REG_DAYS.indexOf(day)<0||(slot!=='am'&&slot!=='pm')){say('注册打卡只能放周一～周四的上午或下午（周五是实际上课日）');return;}
+  const moved=!(cur[i][0]===day&&cur[i][1]===slot),nRoom=(room!=null&&String(room)!==String(_ttRegRoom(sol)))?String(room):'';
+  const pinRoom=nRoom||((moved&&room!=null)?String(room):'');   /* 依教室号:放在哪一间就是哪一间(原本是自动挑的也定下来,不然换了时段会自己跳去别间) */
+  if(!moved&&!nRoom)return;
+  if(moved&&cur[1-i][0]===day&&cur[1-i][1]===slot){say('另一格注册打卡已经在'+_ttRegSlotTxt([day,slot])+'，两格不能排同一个时段');return;}
+  _ttRegPin(sol);_ttUndoPush();
+  if(moved){cur[i]=[day,slot];sol.regSlots=_ttRegSlotsNorm(cur);_ttCache.regSlots=sol.regSlots.slice();}
+  if(pinRoom){sol.regRoom=pinRoom;_ttCache.regRoom=pinRoom;}
+  _ttCache.dirty=true;renderTtPanel();
+  const is=_ttRegRoomIssues(sol).map(function(o){return o.why;});
+  say('注册打卡'+(moved?'改到'+_ttRegSlotTxt([day,slot]):'')+(nRoom?(moved?'、':'')+'教室改成 '+nRoom+'（两格同一间）':'')+'（排课没动；注册用课表、老师表、上课日期跟着变）— 按「💾 存档」才算数'+(is.length?'　⚠ '+is.join('；'):''),is.length?'warn':'success');
+}
+function ttRegSlotsAuto(){
+  if(!_ttCanEdit()||_ttCache.preview)return;
+  _ttEnsureSol();const sol=_ttCache.sol;if(!sol)return;_ttRegPin(sol);_ttUndoPush();sol.regSlots=[];_ttCache.regSlots=[];_ttCache.dirty=true;renderTtPanel();
+  if(typeof showToast==='function')showToast('注册打卡时间改回「自动挑」— 按「💾 存档」才算数',{kind:'success'});
+}
 function _ttRegAutoRoom(sol){
   const ci=_ttRegClockIns(sol,'?');if(!ci.length)return '';
   const n=ci.reduce(function(m,x){return Math.max(m,x.p.count||0);},0),rooms=_ttRoomsByNo(sol.rooms).filter(function(r){return !(+r.cap)||+r.cap>=n;}).sort(function(a,b){return (+a.cap||1e9)-(+b.cap||1e9);});
@@ -6542,7 +6587,7 @@ function _ttRegRoomIssues(sol,room){
 }
 function ttRegSetRoom(room){room=String(room||'');
   if(!_ttCanEdit()||_ttCache.preview)return;
-  _ttUndoPush();_ttEnsureSol();const sol=_ttCache.sol;sol.regRoom=room;_ttCache.regRoom=room;_ttCache.dirty=true;renderTtPanel();
+  _ttEnsureSol();const sol=_ttCache.sol;_ttRegPin(sol);_ttUndoPush();sol.regRoom=room;_ttCache.regRoom=room;_ttCache.dirty=true;renderTtPanel();
   if(typeof showToast==='function')showToast(room?('注册打卡教室改成 '+room+'（排课没动）— 按「💾 存档」才算数'):'注册打卡教室改回「自动挑」— 按「💾 存档」才算数',{kind:'success'});
 }
 function _ttRegClockIns(sol,room){
@@ -6554,21 +6599,23 @@ function _ttRegClockIns(sol,room){
     const cohs=Object.keys(mx),n=cohs.reduce(function(t,c){return t+mx[c];},0),codes=[];o.ps.forEach(function(p){if(codes.indexOf(p.course)<0)codes.push(p.course);});
     (PL[o.g]||[]).forEach(function(sl){
       if(o.ps.some(function(p){return (p.cells||[]).some(function(c){return c[0]===sl[0]&&c[1]===sl[1];});}))return;   // 就是实际上课的那一格
-      out.push({tc:o.tc,p:{id:'regclk|'+o.tc+'|'+o.g+'|'+sl[0]+sl[1],course:codes.join('、'),cls:'注册打卡',tc:o.tc,count:n,cohorts:cohs,half:p0.half,dept:p0.dept,room:room,isCap:false,_regClk:true,cells:[[sl[0],sl[1],room]]},cs:[sl[0],sl[1],room]});
+      out.push({tc:o.tc,p:{id:'regclk|'+o.tc+'|'+o.g+'|'+sl[0]+sl[1],course:codes.join('、'),cls:'注册打卡',tc:o.tc,count:n,cohorts:cohs,half:p0.half,dept:p0.dept,room:room,isCap:false,_regClk:true,_regG:o.g,cells:[[sl[0],sl[1],room]]},cs:[sl[0],sl[1],room]});
     });
   });
   return out;
 }
 function _ttRegClockChip(p,cs,warn){
-  const rm=eh(_ttCR(p,cs)||''),tip='注册打卡：学生实际上课在周五，老师按注册用课表的这个时间打卡，地点 '+rm+(warn?'　⚠ '+eh(warn):'');
-  return '<span class="tt-chip tt-regclk" title="'+tip+'" data-rm="'+rm+'" style="background:#fff;color:#3C3489;border:1px dashed '+(warn?'#b42318':'#6E67B8')+';border-left:3px solid '+(warn?'#b42318':'#6E67B8')+'"><span class="tt-c3"><span class="z1">'+_ttCC(p)+'</span><span class="z2">注册打卡 · '+p.count+' 人</span><span class="z3">@'+rm+(warn?' ⚠':'')+'</span></span></span>';
+  const drag=_ttCanEdit()&&!_ttCache.preview&&!_ttPrinting&&p._regG==='b3'&&TT_REG_DAYS.indexOf(cs[0])>=0;   /* 版块 3 的注册打卡可拖:换时段(周一～周四)／换教室 */
+  const rm=eh(_ttCR(p,cs)||''),tip='注册打卡：学生实际上课在周五，老师按注册用课表的这个时间打卡，地点 '+rm+(warn?'　⚠ '+eh(warn):'')+(drag?'　· 可拖到周一～周四别的时段'+((_ttCache.view||'room')==='room'?'或别间教室':''):'');
+  return '<span class="tt-chip tt-regclk'+(drag?' tt-drag':'')+'"'+(drag?' draggable="true" ondragstart="_ttRegDragStart(event,\''+jsq(cs[0])+'\',\''+cs[1]+'\')"':'')+' title="'+tip+'" data-rm="'+rm+'" style=""background:#fff;color:#3C3489;border:1px dashed '+(warn?'#b42318':'#6E67B8')+';border-left:3px solid '+(warn?'#b42318':'#6E67B8')+'"><span class="tt-c3"><span class="z1">'+_ttCC(p)+'</span><span class="z2">注册打卡 · '+p.count+' 人</span><span class="z3">@'+rm+(warn?' ⚠':'')+'</span></span></span>';
 }
 function _ttRegRoomBar(sol,PL){   /* 注册打卡教室(只有注册时间不在实际上课格的老师才有,例:版块 3) */
   const ci=_ttRegClockIns(sol);if(!ci.length)return '';
   const room=_ttRegRoom(sol),chosen=!!((sol&&sol.regRoom)||_ttCache.regRoom),n=ci.reduce(function(m,x){return Math.max(m,x.p.count||0);},0),is=_ttRegRoomIssues(sol,room);
-  const can=_ttCanEdit()&&!_ttCache.preview;
+  const can=_ttCanEdit()&&!_ttCache.preview,PLx=PL||_ttRegPlanA(sol);
   const opts=_ttRoomsByNo(sol.rooms).filter(function(r){return !(+r.cap)||+r.cap>=n||String(r.code)===String(room);}).map(function(r){const bz=_ttRegRoomIssues(sol,String(r.code)).filter(function(o){return !o.cap;}).length;return '<option value="'+eh(String(r.code))+'"'+((chosen&&String(r.code)===String(room))?' selected':'')+'>'+eh(String(r.code))+(r.cap?'（'+r.cap+' 人）':'')+(bz?' · 有课占用':'')+'</option>';}).join('');
-  return '<div class="no-print" style="margin:4px 0 6px;font-size:12px;color:#444;display:flex;gap:8px;align-items:center;flex-wrap:wrap">老师注册打卡教室：'+(can?'<select onchange="ttRegSetRoom(this.value)" style="width:auto!important;min-width:150px;max-width:260px;font-size:12px;padding:2px 6px;border:1px solid #D9D5F5;border-radius:6px"><option value=""'+(chosen?'':' selected')+'>自动挑（目前 '+eh(room)+'）</option>'+opts+'</select>':'<b>'+eh(room)+'</b>')+'<span style="color:#888">（版块 3 的老师在注册打卡时段到这间教室打卡；列出容量够 '+n+' 人的教室；「自动挑」＝空着、够大的最小教室）</span></div>'
+  return '<div class="no-print" style="margin:4px 0 6px;font-size:12px;color:#444;display:flex;gap:8px;align-items:center;flex-wrap:wrap">老师注册打卡教室：'+(can?'<select onchange="ttRegSetRoom(this.value)" style="width:auto!important;min-width:150px;max-width:260px;font-size:12px;padding:2px 6px;border:1px solid #D9D5F5;border-radius:6px"><option value=""'+(chosen?'':' selected')+'>自动挑（目前 '+eh(room)+'）</option>'+opts+'</select>':'<b>'+eh(room)+'</b>')+'<span style="color:#888">（版块 3 的老师在注册打卡时段到这间教室打卡；列出容量够 '+n+' 人的教室；「自动挑」＝空着、够大的最小教室'+(can?'；时间要改：到「依教室号」或「依授课老师」拖虚线框':'')+'）</span></div>'
+    +(PLx.manual?'<div class="no-print" style="margin:0 0 6px;font-size:12px;color:#444;display:flex;gap:8px;align-items:center;flex-wrap:wrap">老师注册打卡时间：<b>'+eh(PLx.txt('b3'))+'</b><span style="color:#888">（手动指定；自动挑的是 '+eh(PLx.auto.map(_ttRegSlotTxt).join('＋'))+'）</span>'+(can?'<button class="btn btn-sm" onclick="ttRegSlotsAuto()">改回自动挑</button>':'')+'</div>':'')
     +(is.length?'<div style="margin:0 0 6px;padding:6px 9px;background:#FEF2F2;border:1px solid #F5C2C0;border-radius:8px;font-size:12px;color:#b42318;line-height:1.7">⚠ 注册打卡教室 '+eh(room)+'：'+is.map(function(o){return eh(o.why);}).join('；')+'。请换一间，或到排课表调整。</div>':'');
 }
 function _ttRegHtml(sol){
@@ -6961,7 +7008,7 @@ function _ttUnplaceCourse(id){
 function _ttDropUnplace(ev){
   if(ev&&ev.preventDefault)ev.preventDefault();if(!_ttCanEdit())return;
   let id=_ttDragId;if(!id){try{id=ev.dataTransfer.getData('text/plain');}catch(e){}}
-  _ttDragId=null;_ttDragSrc=null;if(!id)return;
+  _ttDragId=null;_ttDragSrc=null;if(!id||String(id)==='regclk')return;   /* 注册打卡虚线框不是排课,不能拖到「未排」 */
   _ttUnplaceCourse(id);
 }
 function _ttCellUnplace(){if(!_ttEdit)return;const id=_ttEdit.id;_ttCellClose();_ttUnplaceCourse(id);}
@@ -7806,7 +7853,8 @@ function _ttMoveLine(k,b,a){
 async function ttSave(){
   if(!_ttCanEdit())return;const sem=_ttCache.sem,sol=_ttCache.sol;
   if(!sem||!sol){alert('请先选学期并「一键自动排」');return;}
-  const pls=sol.placements.map(function(p){return {id:p.id,course:p.course,cls:p.cls,tc:p.tc,count:p.count,cohorts:p.cohorts,dept:p.dept,credit:p.credit,isCap:p.isCap,members:p.members,half:p.half,room:p.room,cells:p.cells,nt:(p.note&&p.note.raw)||'',so:_ttSoloOn()?1:0,ac:_ttAccOk(p)?_ttAccSig(p):'',sa:(p===sol.placements[0])?_ttSoloAccPack():undefined,rd:(p.isCap&&sol.regDay)?sol.regDay:'',rh:(p.isCap&&sol.regDay&&sol.regHard)?1:0,re:(p.isCap&&sol.regDay)?(sol.regEx||[]):[],rw:(p.isCap&&sol.regDay&&!sol.regHard)?(sol.regWhy||''):'',rr:(p.isCap&&sol.regRoom)?sol.regRoom:''};});
+  const RR=sol.regRoom||_ttCache.regRoom||'',RS=_ttRegSlots(sol);   /* 注册打卡教室／手动时间:存画面上用的那个(刚一键排出来的 sol 身上没有,值在 _ttCache) */
+  const pls=sol.placements.map(function(p){return {id:p.id,course:p.course,cls:p.cls,tc:p.tc,count:p.count,cohorts:p.cohorts,dept:p.dept,credit:p.credit,isCap:p.isCap,members:p.members,half:p.half,room:p.room,cells:p.cells,nt:(p.note&&p.note.raw)||'',so:_ttSoloOn()?1:0,ac:_ttAccOk(p)?_ttAccSig(p):'',sa:(p===sol.placements[0])?_ttSoloAccPack():undefined,rd:(p.isCap&&sol.regDay)?sol.regDay:'',rh:(p.isCap&&sol.regDay&&sol.regHard)?1:0,re:(p.isCap&&sol.regDay)?(sol.regEx||[]):[],rw:(p.isCap&&sol.regDay&&!sol.regHard)?(sol.regWhy||''):'',rr:(p.isCap&&RR)?RR:'',rs:(p.isCap&&RS.length)?RS:undefined};});
   {let rv;try{rv=await _ttVerCheck();}catch(e){}   // 存档前先看别人有没有存过(读不到就照旧存)
     const dv=rv===undefined?null:_ttVerDiff(_ttCache.tt,rv);
     if(dv&&(dv.kind==='ver'||dv.kind==='new')){
@@ -8353,8 +8401,8 @@ async function renderTtPanel(force){
   if(!_ttCache.refs){try{const r=await gasGet({action:'ttRefs'});if(r&&r.success)_ttCache.refs={rooms:r.rooms||[],cat:r.cat||{}};}catch(e){}if(!_ttCache.refs)_ttCache.refs={rooms:[],cat:{}};}
   if(force||_ttCache.sem!==sem){
     st.innerHTML='<div style="color:#888;padding:10px">⏳ 载入中…</div>';bd.innerHTML='';
-    _ttCache.sem=sem;_ttCache.acc={};_ttCache.sacc={};_ttCache.regRoom='';_ttCache.regDay='';_ttCache.regHard=false;_ttCache.regEx=[];_ttCache.regWhy='';_ttCache.tt=null;_ttCache.sol=null;_ttCache.dirty=false;_ttCache.preview=false;_ttCache.dates=null;_ttUndoSt=[];_ttRedoSt=[];   // 换学期/重新载入 → 还原记录清空
-    try{const r=await gasGet({action:'timetable',sem:sem});if(r&&r.success){_ttCache.tt=r.tt||null;_ttCache.dates=r.dates||null;_ttCache.finalOK=!!r.finalOK;_ttCache.newver=null;_ttSoloAdopt();_ttAccLoad(r.tt);{const cp=((r.tt&&r.tt.placements)||[]).filter(function(x){return x.rd;})[0]||{};_ttCache.regDay=cp.rd||'';_ttCache.regHard=!!cp.rh;_ttCache.regEx=cp.re||[];_ttCache.regWhy=cp.rw||'';}{const cr=((r.tt&&r.tt.placements)||[]).filter(function(x){return x.rr;})[0]||{};_ttCache.regRoom=cr.rr||'';}}}catch(e){}
+    _ttCache.sem=sem;_ttCache.acc={};_ttCache.sacc={};_ttCache.regRoom='';_ttCache.regSlots=[];_ttCache.regDay='';_ttCache.regHard=false;_ttCache.regEx=[];_ttCache.regWhy='';_ttCache.tt=null;_ttCache.sol=null;_ttCache.dirty=false;_ttCache.preview=false;_ttCache.dates=null;_ttUndoSt=[];_ttRedoSt=[];   // 换学期/重新载入 → 还原记录清空
+    try{const r=await gasGet({action:'timetable',sem:sem});if(r&&r.success){_ttCache.tt=r.tt||null;_ttCache.dates=r.dates||null;_ttCache.finalOK=!!r.finalOK;_ttCache.newver=null;_ttSoloAdopt();_ttAccLoad(r.tt);{const cp=((r.tt&&r.tt.placements)||[]).filter(function(x){return x.rd;})[0]||{};_ttCache.regDay=cp.rd||'';_ttCache.regHard=!!cp.rh;_ttCache.regEx=cp.re||[];_ttCache.regWhy=cp.rw||'';}{const cr=((r.tt&&r.tt.placements)||[]).filter(function(x){return x.rr;})[0]||{};_ttCache.regRoom=cr.rr||'';}{const cs=((r.tt&&r.tt.placements)||[]).filter(function(x){return x.rs;})[0]||{};_ttCache.regSlots=_ttRegSlotsNorm(cs.rs);}}}catch(e){}
   }
   const courses=_ttCourses(sem),n=courses.length,tt=_ttCache.tt,canEdit=_ttCanEdit();
   if(nn)nn.textContent=n?('· '+n+' 门课'):'';
